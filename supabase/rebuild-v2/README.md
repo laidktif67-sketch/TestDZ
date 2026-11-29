@@ -139,3 +139,16 @@ The current candidate extends the original 035-script sequence with the assignme
 - `047_preserve_optional_assignment_deadlines.sql`: approval extends a defined assignment `due_at`; when the cohort has no deadline, `due_at` remains NULL while approved dates still extend the 14-required-day sequence.
 
 The current CI workflow replays **47** numbered candidate SQL scripts in a disposable local Supabase stack. The deadline contract verifies that enqueueing alone does not start the wait, dispatch delivery does, an insufficient 24-hour interval blocks approval, missing completion prerequisites continue to block approval, and an unresolved assignment-linked report/dispute blocks automatic approval. The same contract now forces a terminal outbox failure and verifies that a replacement event is queued, the retry counter increments, and the original failure remains recorded. The medical-exception contract verifies strict pending semantics and safe recovery after interruption. GitHub Actions run [#508](https://github.com/laidktif67-sketch/TestDZ/actions/runs/46077744257) passed all three jobs on candidate commit `525bf26e473df2affeef1cf7a611fd91162ffc0c`, including the 45-migration disposable-Supabase replay, medical recovery/evidence-access contract, frontend typecheck, Edge Function checks, and PostgREST exposure boundary. The older 35-script and 40-script counts elsewhere in this historical README describe earlier snapshots and are superseded by this addendum and the current workflow.
+
+
+## Readiness repair branch (2026-11-29)
+
+The independent repair branch `fix/rebuild-v2-readiness` contains additional candidate-only safeguards. These changes do not deploy or apply SQL to any hosted Supabase project.
+
+- The numbered candidate sequence now contains **51** scripts. Script `051_storage_legacy_policy_guard.sql` fails closed if any `storage.objects` policy without the V2 `_v2` suffix remains. It intentionally does not delete unknown legacy policies: PostgreSQL permissive policies combine with OR, so adding V2 policies alone is not a safe replacement. A separately reviewed retirement plan is still required for the legacy policies found on the existing Rebuild project.
+- `002_security.sql` initializes `rebuild_v2.profiles.is_verified` from `auth.users.email_confirmed_at` during signup and adds an Auth update trigger to keep the flag synchronized when confirmation changes.
+- `tests/051_auth_email_confirmation_contract.sql` verifies unconfirmed signup, confirmation, unconfirmation, and the signup role/wallet bootstrap. The CI workflow runs this contract after the numbered scripts.
+- `tests/final_state_contract.sql` also rejects leftover non-V2 Storage object policies.
+- `supabase/config.toml` now uses `testdz-rebuild-v2-local` as its local CLI project identifier instead of embedding the production project ref. This is not a substitute for verifying the linked project and passing an explicit project ref before any future hosted CLI operation; no hosted CLI operation is authorized here.
+
+The Storage guard is a deliberate safety stop, not proof that the existing Rebuild project's legacy policies have been retired. Do not apply the candidate sequence to that hosted project until the exact legacy policy set has been reviewed and a controlled replacement has been approved.
