@@ -3,6 +3,7 @@ name: Rebuild V2 isolated database tests
 on:
   push:
     branches:
+      - fix/rebuild-v2-readiness
       - rebuild/testdz-v2
       - work/assignment-review-lifecycle
       - reorg/assignment-lifecycle-clean-v1
