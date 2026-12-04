@@ -54,12 +54,12 @@ Before enabling it in any hosted environment, deploy the Edge Function only afte
 
 This folder is deliberately separate from `supabase/migrations`. Do not move it into the active migration path or apply it to Production until the remaining compatibility, history, backup, and rollback gates pass.
 
-Apply all 35 selected scripts in numeric order: `001_schema.sql` through `035_sync_six_step_config_on_test_edit.sql`. This is still a candidate-only sequence, separate from `supabase/migrations`.
+Apply all **51** numbered candidate scripts in numeric order: `001_schema.sql` through `051_storage_legacy_policy_guard.sql`. This remains a candidate-only sequence, separate from `supabase/migrations`; do not apply it to a hosted project without the separate approvals and cutover gates below.
 
 Run the phase-one security contract immediately after scripts 001–006:
 - `tests/security_contract.sql` — intentionally checks the 43-table / five-bucket foundation at that checkpoint. It must not be run as a final-state assertion.
 
-After all 35 selected scripts, run:
+After all 51 numbered scripts, run:
 - `tests/final_state_contract.sql` — checks the final 48-table / seven-bucket candidate, including the forced-RLS invitation table and the Financial role.
 - `tests/003_app_lifecycle_contract.sql`
 - `tests/004_profile_contract.sql`
@@ -86,7 +86,7 @@ After all 35 selected scripts, run:
 
 The tester workflow contract runs after script 018 because it exercises the scheduled-start behavior introduced by 017 and the final evidence metadata verification introduced by 018. The notification recipient-role contract runs after script 019. The tester workflow contract also asserts that test enrollment and final submission enqueue developer events, tester feedback notifies the owning developer, and developer review/replies notify the tester; scripts 020 and 021 supply the private enqueue helper and lifecycle producers. All contract tests use rolled-back transactions; the final-state contract is read-only.
 
-The dedicated [Rebuild V2 CI workflow](../../.github/workflows/rebuild-v2-tests.yml) starts a disposable local Supabase stack, applies the 35 selected candidate scripts in order, runs the phase-one contract at the 001–006 checkpoint, and then runs the 23 post-phase contracts, including the final-state contract. It never connects to a hosted project.
+The dedicated [Rebuild V2 CI workflow](../../.github/workflows/rebuild-v2-tests.yml) starts a disposable local Supabase stack, applies the numbered candidate scripts in order, runs the phase-one contract at the 001–006 checkpoint, and then runs the configured post-phase contracts, including final-state, Auth email-confirmation, and Storage-policy guard coverage. It never connects to a hosted project.
 
 ## Validation completed (2026-11-16)
 
@@ -138,7 +138,7 @@ The current candidate extends the original 035-script sequence with the assignme
 - `046_medical_schedule_bounds_and_bucket_hardening.sql`: rejects medical dates beyond the current 14-required-day window (after accounting for already-approved dates), fails closed if legacy pending requests fall outside that boundary, and enforces the evidence bucket's private flag, 5 MiB size limit, and MIME allowlist even when the bucket already exists.
 - `047_preserve_optional_assignment_deadlines.sql`: approval extends a defined assignment `due_at`; when the cohort has no deadline, `due_at` remains NULL while approved dates still extend the 14-required-day sequence.
 
-The current CI workflow replays **47** numbered candidate SQL scripts in a disposable local Supabase stack. The deadline contract verifies that enqueueing alone does not start the wait, dispatch delivery does, an insufficient 24-hour interval blocks approval, missing completion prerequisites continue to block approval, and an unresolved assignment-linked report/dispute blocks automatic approval. The same contract now forces a terminal outbox failure and verifies that a replacement event is queued, the retry counter increments, and the original failure remains recorded. The medical-exception contract verifies strict pending semantics and safe recovery after interruption. GitHub Actions run [#508](https://github.com/laidktif67-sketch/TestDZ/actions/runs/46077744257) passed all three jobs on candidate commit `525bf26e473df2affeef1cf7a611fd91162ffc0c`, including the 45-migration disposable-Supabase replay, medical recovery/evidence-access contract, frontend typecheck, Edge Function checks, and PostgREST exposure boundary. The older 35-script and 40-script counts elsewhere in this historical README describe earlier snapshots and are superseded by this addendum and the current workflow.
+At the time of this historical 036–047 addendum, CI replayed **47** numbered candidate SQL scripts in a disposable local Supabase stack. The deadline contract verifies that enqueueing alone does not start the wait, dispatch delivery does, an insufficient 24-hour interval blocks approval, missing completion prerequisites continue to block approval, and an unresolved assignment-linked report/dispute blocks automatic approval. The same contract now forces a terminal outbox failure and verifies that a replacement event is queued, the retry counter increments, and the original failure remains recorded. The medical-exception contract verifies strict pending semantics and safe recovery after interruption. GitHub Actions run [#508](https://github.com/laidktif67-sketch/TestDZ/actions/runs/46077744257) passed all three jobs on candidate commit `525bf26e473df2affeef1cf7a611fd91162ffc0c`, including the 45-migration disposable-Supabase replay, medical recovery/evidence-access contract, frontend typecheck, Edge Function checks, and PostgREST exposure boundary. The 35-script and 40-script counts in this historical section describe earlier snapshots; the 47-script count was current only at that point in the project's history. All are superseded by the readiness-repair status below.
 
 
 ## Readiness repair branch (2026-11-29)
@@ -152,3 +152,22 @@ The independent repair branch `fix/rebuild-v2-readiness` contains additional can
 - `supabase/config.toml` now uses `testdz-rebuild-v2-local` as its local CLI project identifier instead of embedding the production project ref. This is not a substitute for verifying the linked project and passing an explicit project ref before any future hosted CLI operation; no hosted CLI operation is authorized here.
 
 The Storage guard is a deliberate safety stop, not proof that the existing Rebuild project's legacy policies have been retired. Do not apply the candidate sequence to that hosted project until the exact legacy policy set has been reviewed and a controlled replacement has been approved.
+
+
+## Current readiness status (2026-11-29; readiness branch)
+
+This section is the authoritative current snapshot for the readiness-repair branch. Earlier references to 35, 40, or 47 scripts are historical snapshots only.
+
+- **Candidate sequence:** 51 numbered SQL scripts, `001_schema.sql` through `051_storage_legacy_policy_guard.sql`, applied in numeric order in CI's disposable local Supabase environment.
+- **Current CI validation:** GitHub Actions run [#569](https://github.com/laidktif67-sketch/TestDZ/actions/runs/46250881206), commit `cb7b3d9b4f1f6d69540a9b4c76362c25152a3387`, completed successfully across all three jobs: `notification-edge-function`, `frontend-typecheck`, and `rebuild-v2`.
+- **Storage guard test:** CI deliberately creates a temporary legacy-policy probe and verifies that script 051 rejects it. The workflow then removes only the twelve explicitly enumerated legacy policy names from its disposable local CI database before replaying the guard. This cleanup is confined to CI's temporary database; it is not a hosted-project cleanup procedure. Any unrecognized non-V2 policy remains a fail-closed blocker.
+- **Contract coverage:** the successful run includes the Auth email-confirmation contract, final-state checks, Storage guard behavior, and Storage API authorization checks. The Storage API checks verify allowed access for the authorized user and rejection for Support and other unauthorized roles.
+- **Hosted-project boundary:** no hosted Supabase project was contacted or modified by this CI run. The existing TestDZ-Rebuild project still has legacy Storage policies; the candidate sequence remains blocked from hosted cutover until those exact policies are reviewed and an explicit, controlled retirement/replacement plan is approved.
+- **Review state:** PR #189 and stacked Draft PR #190 remain unmerged. PR #190 is based on PR #189's head. Do not merge either PR as part of this documentation update; review and merge order must be handled separately.
+
+### Current application and cutover caveats
+
+- Developer final approval remains intentionally unavailable in the current UI flow; developers can request changes. Do not describe final approval as enabled until the server-side 14-day, feedback-quality, medical-exception, and evidence prerequisites are implemented and verified end-to-end.
+- The role-guard browser suite passed 9/9 scenarios, but it uses mocked Supabase endpoints and test JWT storage. Treat it as frontend route/behavior coverage, not proof of integration with the hosted backend.
+- The successful CI run proves the candidate scripts and configured contracts pass on a disposable local Supabase stack. It does not establish a clean hosted catalog comparison, hosted API exposure configuration, data migration correctness, or a production-ready rollback.
+- No hosted migrations, Auth/Storage changes, data backfill, merge, or deployment are authorized by this README or by the CI result.
