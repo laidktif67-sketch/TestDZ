@@ -3,6 +3,7 @@ name: Rebuild V2 isolated database tests
 on:
   push:
     branches:
+      - fix/rebuild-v2-readiness
       - rebuild/testdz-v2
       - work/assignment-review-lifecycle
       - reorg/assignment-lifecycle-clean-v1
@@ -62,13 +63,29 @@ jobs:
           test -n "${DB_URL:-}" || { echo "DB_URL was not exported by Supabase CLI"; exit 1; }
 
           scripts=(supabase/rebuild-v2/[0-9][0-9][0-9]_*.sql)
-          if [ "${#scripts[@]}" -ne 50 ]; then
-            echo "Expected exactly 50 candidate SQL scripts; found ${#scripts[@]}"
+          if [ "${#scripts[@]}" -ne 51 ]; then
+            echo "Expected exactly 51 candidate SQL scripts; found ${#scripts[@]}"
             exit 1
           fi
 
           for script in "${scripts[@]}"; do
             echo "::group::Apply $script"
+            if [[ "$script" == "supabase/rebuild-v2/051_storage_legacy_policy_guard.sql" ]]; then
+              echo "::group::Prove Storage legacy-policy guard rejects an old policy"
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "CREATE POLICY ci_storage_legacy_policy_guard_probe ON storage.objects FOR SELECT TO authenticated USING (false);"
+              if psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script" > "$RUNNER_TEMP/storage-guard-probe.log" 2>&1; then
+                echo "FAIL: Storage guard accepted a deliberately-added legacy policy"
+                exit 1
+              fi
+              if ! grep -Fq "ci_storage_legacy_policy_guard_probe" "$RUNNER_TEMP/storage-guard-probe.log"; then
+                cat "$RUNNER_TEMP/storage-guard-probe.log"
+                echo "FAIL: Storage guard did not identify the deliberate probe policy"
+                exit 1
+              fi
+              echo "PASS: Storage guard rejected and identified the deliberate legacy-policy probe."
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_delete ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_insert ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_update ON storage.objects; DROP POLICY IF EXISTS app_icons_public_read ON storage.objects; DROP POLICY IF EXISTS avatars_owner_delete ON storage.objects; DROP POLICY IF EXISTS avatars_owner_insert ON storage.objects; DROP POLICY IF EXISTS avatars_owner_select ON storage.objects; DROP POLICY IF EXISTS avatars_owner_update ON storage.objects; DROP POLICY IF EXISTS report_evidence_insert_active_assignment ON storage.objects; DROP POLICY IF EXISTS report_evidence_select_authorized_participants ON storage.objects; DROP POLICY IF EXISTS support_attachments_insert_participants ON storage.objects; DROP POLICY IF EXISTS support_attachments_select_participants ON storage.objects;"
+              echo "PASS: Retired only the explicitly-listed legacy policies from the disposable CI database."
+            fi
             psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script"
             if [[ "$script" == "supabase/rebuild-v2/006_storage_policies.sql" ]]; then
               echo "::group::Phase-one security contract"
@@ -107,6 +124,7 @@ jobs:
             supabase/rebuild-v2/tests/026_developer_test_monitoring_privacy_contract.sql
             supabase/rebuild-v2/tests/027_role_explicit_support_ticket_creation_contract.sql
             supabase/rebuild-v2/tests/028_developer_test_invitations_contract.sql
+            supabase/rebuild-v2/tests/051_auth_email_confirmation_contract.sql
           )
 
           for contract in "${contracts[@]}"; do

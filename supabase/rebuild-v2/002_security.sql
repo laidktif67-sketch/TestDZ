@@ -37,11 +37,12 @@ CREATE OR REPLACE FUNCTION rebuild_v2_private.handle_new_auth_user()
  SET row_security TO 'off'
 AS $function$
 begin
-  insert into rebuild_v2.profiles(id,display_name,avatar_url)
+  insert into rebuild_v2.profiles(id,display_name,avatar_url,is_verified)
   values (
     new.id,
     nullif(left(coalesce(new.raw_user_meta_data->>'full_name',new.raw_user_meta_data->>'name',''),120),''),
-    nullif(new.raw_user_meta_data->>'avatar_url','')
+    nullif(new.raw_user_meta_data->>'avatar_url',''),
+    (new.email_confirmed_at IS NOT NULL)
   )
   on conflict (id) do nothing;
 
@@ -53,6 +54,25 @@ begin
   values (new.id)
   on conflict (user_id) do nothing;
 
+  return new;
+end;
+$function$;
+
+
+-- Keep the V2 verification flag aligned with Supabase Auth confirmation state.
+-- The trigger is intentionally limited to email_confirmed_at changes.
+CREATE OR REPLACE FUNCTION rebuild_v2_private.sync_auth_user_email_confirmation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'rebuild_v2'
+ SET row_security TO 'off'
+AS $function$
+begin
+  update rebuild_v2.profiles
+  set is_verified = (new.email_confirmed_at IS NOT NULL),
+      updated_at = now()
+  where id = new.id;
   return new;
 end;
 $function$;
@@ -251,6 +271,11 @@ CREATE TRIGGER support_ticket_events_immutable_v2 BEFORE DELETE OR UPDATE ON reb
 CREATE TRIGGER wallet_ledger_immutable_v2 BEFORE DELETE OR UPDATE ON rebuild_v2.wallet_ledger FOR EACH ROW EXECUTE FUNCTION rebuild_v2_private.prevent_immutable_mutation();
 
 CREATE TRIGGER rebuild_v2_on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION rebuild_v2_private.handle_new_auth_user();
+CREATE TRIGGER rebuild_v2_on_auth_email_confirmation_updated
+AFTER UPDATE OF email_confirmed_at ON auth.users
+FOR EACH ROW
+WHEN (OLD.email_confirmed_at IS DISTINCT FROM NEW.email_confirmed_at)
+EXECUTE FUNCTION rebuild_v2_private.sync_auth_user_email_confirmation();
 
 CREATE POLICY apps_select_published_owner_admin_v2 ON rebuild_v2.apps AS PERMISSIVE FOR SELECT TO authenticated USING (((status = 'published'::text) OR (developer_id = ( SELECT auth.uid() AS uid)) OR rebuild_v2_private.has_role(( SELECT auth.uid() AS uid), ARRAY['admin'::text, 'support'::text])));
 
@@ -392,6 +417,7 @@ grant update(display_name,avatar_url,bio,locale,phone,interests)
 
 revoke all on function rebuild_v2_private.prevent_immutable_mutation() from public,anon,authenticated;
 revoke all on function rebuild_v2_private.handle_new_auth_user() from public,anon,authenticated;
+revoke all on function rebuild_v2_private.sync_auth_user_email_confirmation() from public,anon,authenticated;
 revoke all on function rebuild_v2_private.has_role(uuid,text[]) from public,anon;
 revoke all on function rebuild_v2_private.grant_role(uuid,text,text) from public,anon,authenticated;
 revoke all on function rebuild_v2_private.post_wallet_entry(uuid,text,bigint,text,text,text,text,uuid) from public,anon;
