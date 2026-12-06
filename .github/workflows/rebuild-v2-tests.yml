@@ -467,6 +467,80 @@ jobs:
 
           echo "::endgroup::"
 
+          echo "::group::App icon Storage HTTP authorization and upsert contract"
+          app_id="$(psql "$DB_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT id FROM rebuild_v2.apps WHERE developer_id='80000000-0000-4000-8000-000000000001' ORDER BY created_at DESC LIMIT 1;")"
+          test -n "$app_id" || { echo "App icon contract requires the developer-owned app fixture"; exit 1; }
+          icon_path="80000000-0000-4000-8000-000000000001/$app_id/icon.png"
+          icon_file_a="$RUNNER_TEMP/app-icon-a.png"
+          icon_file_b="$RUNNER_TEMP/app-icon-b.png"
+          python3 - "$icon_file_a" "$icon_file_b" <<'PY'
+          import struct,sys,zlib
+          def png(path, rgba):
+              def chunk(kind,data):
+                  return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
+              raw=b"\x00"+bytes(rgba)
+              data=(b"\x89PNG\r\n\x1a\n"+
+                    chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))
+              with open(path,"wb") as f: f.write(data)
+          png(sys.argv[1],(255,0,0,255))
+          png(sys.argv[2],(0,0,255,255))
+          PY
+
+          upload_icon() {
+            local jwt="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: image/png" --header "x-upsert: true" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/app-icons/$icon_path"
+          }
+          icon_owner_first="$(upload_icon "$developer_jwt" "$icon_file_a" "$RUNNER_TEMP/icon-owner-first.json")"
+          if [[ "$icon_owner_first" != "200" && "$icon_owner_first" != "201" ]]; then
+            cat "$RUNNER_TEMP/icon-owner-first.json"; echo "App owner initial icon upload failed: HTTP $icon_owner_first"; exit 1
+          fi
+          icon_owner_upsert="$(upload_icon "$developer_jwt" "$icon_file_b" "$RUNNER_TEMP/icon-owner-upsert.json")"
+          if [[ "$icon_owner_upsert" != "200" && "$icon_owner_upsert" != "201" ]]; then
+            cat "$RUNNER_TEMP/icon-owner-upsert.json"; echo "App owner icon upsert failed: HTTP $icon_owner_upsert"; exit 1
+          fi
+          curl --silent --show-error --fail --output "$RUNNER_TEMP/icon-public-download.png" \
+            --header "apikey: $ANON_KEY" "$API_URL/storage/v1/object/public/app-icons/$icon_path"
+          cmp "$icon_file_b" "$RUNNER_TEMP/icon-public-download.png"
+          icon_outsider="$(upload_icon "$other_developer_jwt" "$icon_file_a" "$RUNNER_TEMP/icon-outsider.json")"
+          case "$icon_outsider" in
+            400|403|404) echo "PASS: unrelated developer cannot overwrite an app icon (HTTP $icon_outsider)." ;;
+            *) cat "$RUNNER_TEMP/icon-outsider.json"; echo "FAIL: unrelated developer app icon write unexpectedly returned HTTP $icon_outsider"; exit 1 ;;
+          esac
+          echo "PASS: app owner uploaded and replaced icon; public read returned exact replacement bytes."
+
+          echo "::endgroup::"
+          echo "::group::Avatar Storage HTTP ownership and upsert contract"
+          avatar_path="80000000-0000-4000-8000-000000000003/avatar.png"
+          upload_avatar() {
+            local jwt="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: image/png" --header "x-upsert: true" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/avatars/$avatar_path"
+          }
+          avatar_owner_first="$(upload_avatar "$tester_jwt" "$icon_file_a" "$RUNNER_TEMP/avatar-owner-first.json")"
+          if [[ "$avatar_owner_first" != "200" && "$avatar_owner_first" != "201" ]]; then
+            cat "$RUNNER_TEMP/avatar-owner-first.json"; echo "Avatar owner initial upload failed: HTTP $avatar_owner_first"; exit 1
+          fi
+          avatar_owner_upsert="$(upload_avatar "$tester_jwt" "$icon_file_b" "$RUNNER_TEMP/avatar-owner-upsert.json")"
+          if [[ "$avatar_owner_upsert" != "200" && "$avatar_owner_upsert" != "201" ]]; then
+            cat "$RUNNER_TEMP/avatar-owner-upsert.json"; echo "Avatar owner upsert failed: HTTP $avatar_owner_upsert"; exit 1
+          fi
+          curl --silent --show-error --fail --output "$RUNNER_TEMP/avatar-public-download.png" \
+            --header "apikey: $ANON_KEY" "$API_URL/storage/v1/object/public/avatars/$avatar_path"
+          cmp "$icon_file_b" "$RUNNER_TEMP/avatar-public-download.png"
+          avatar_outsider="$(upload_avatar "$other_tester_jwt" "$icon_file_a" "$RUNNER_TEMP/avatar-outsider.json")"
+          case "$avatar_outsider" in
+            400|403|404) echo "PASS: another tester cannot overwrite the avatar (HTTP $avatar_outsider)." ;;
+            *) cat "$RUNNER_TEMP/avatar-outsider.json"; echo "FAIL: non-owner avatar write unexpectedly returned HTTP $avatar_outsider"; exit 1 ;;
+          esac
+          echo "PASS: avatar owner uploaded and replaced avatar; public read returned exact replacement bytes."
+          echo "::endgroup::"
+
       - name: Stop disposable local Supabase stack
         if: always()
         run: supabase stop --no-backup
