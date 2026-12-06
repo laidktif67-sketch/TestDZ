@@ -154,6 +154,24 @@ The independent repair branch `fix/rebuild-v2-readiness` contains additional can
 The Storage guard is a deliberate safety stop, not proof that the existing Rebuild project's legacy policies have been retired. Do not apply the candidate sequence to that hosted project until the exact legacy policy set has been reviewed and a controlled replacement has been approved.
 
 
+
+## Storage API coverage update (2026-12-06)
+
+The readiness branch's disposable-local-Supabase CI now includes direct Storage HTTP API checks for the following candidate buckets:
+
+- `app-icons`: owner upload and upsert replacement, public readback byte comparison, and rejection of a different developer attempting to overwrite the owner's icon.
+- `avatars`: owner upload and upsert replacement, public readback byte comparison, and rejection of a different user attempting to overwrite the owner's avatar.
+- `support-attachments`: attachment uploads plus exact-byte readback for public-message attachments by the requester, Support, and Admin; internal-note attachments are denied to those roles, and unrelated users cannot read or upload.
+- `developer-feedback-attachments`: metadata-backed attachment read access for the feedback's developer and tester, with exact-byte comparisons; unrelated developers, anonymous requests, and mismatched uploader-folder paths are denied.
+- `test-evidence` and `medical-exception-evidence`: the existing Storage HTTP checks continue to exercise the evidence upload/read authorization boundaries.
+
+Validation runs:
+- [CI #582](https://github.com/laidktif67-sketch/TestDZ/actions/runs/47703806461) passed the app-icon and avatar API checks and all three workflow jobs.
+- [CI #584](https://github.com/laidktif67-sketch/TestDZ/actions/runs/47704208819) passed the support-attachment privacy API checks and all three workflow jobs.
+- [CI #588](https://github.com/laidktif67-sketch/TestDZ/actions/runs/47704525188) passed the developer-feedback attachment API checks and all three workflow jobs.
+
+These are isolated disposable-local-database tests. They do not prove that the hosted TestDZ-Rebuild Storage policies have been retired or that the hosted project is ready for cutover. No hosted Supabase project was contacted or modified for these runs; no migration, merge, or deployment was performed.
+
 ## Current readiness status (2026-11-29; readiness branch)
 
 This section is the authoritative current snapshot for the readiness-repair branch. Earlier references to 35, 40, or 47 scripts are historical snapshots only.
