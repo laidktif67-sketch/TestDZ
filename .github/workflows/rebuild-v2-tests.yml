@@ -541,6 +541,123 @@ jobs:
           echo "PASS: avatar owner uploaded and replaced avatar; public read returned exact replacement bytes."
           echo "::endgroup::"
 
+
+          echo "::group::Support attachments Storage HTTP privacy contract"
+          support_ticket_id="92800000-0000-4000-8000-000000000101"
+          support_requester_id="92800000-0000-4000-8000-000000000001"
+          support_agent_id="92800000-0000-4000-8000-000000000002"
+          support_admin_id="92800000-0000-4000-8000-000000000003"
+          support_outsider_id="92800000-0000-4000-8000-000000000004"
+          support_public_message_id="92800000-0000-4000-8000-000000000201"
+          support_internal_message_id="92800000-0000-4000-8000-000000000202"
+          support_public_attachment_id="92800000-0000-4000-8000-000000000301"
+          support_internal_attachment_id="92800000-0000-4000-8000-000000000302"
+          support_public_path="$support_ticket_id/$support_agent_id/$support_public_attachment_id-public-proof.pdf"
+          support_internal_path="$support_ticket_id/$support_agent_id/$support_internal_attachment_id-internal-proof.pdf"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO auth.users
+            (id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+          VALUES
+            ('92800000-0000-4000-8000-000000000001','authenticated','authenticated','storage-support-requester@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Requester"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000002','authenticated','authenticated','storage-support-agent@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Support"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000003','authenticated','authenticated','storage-support-admin@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Admin"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000004','authenticated','authenticated','storage-support-outsider@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Outsider"}'::jsonb,now(),now());
+          INSERT INTO rebuild_v2.user_roles(user_id,role) VALUES
+            ('92800000-0000-4000-8000-000000000002','support'),
+            ('92800000-0000-4000-8000-000000000003','admin');
+          INSERT INTO rebuild_v2.support_tickets
+            (id,user_id,requester_role,subject,category,description,status)
+          VALUES
+            ('92800000-0000-4000-8000-000000000101','92800000-0000-4000-8000-000000000001',
+             'tester','Storage privacy fixture','technical',
+             'Synthetic support ticket for Storage API visibility tests.','open');
+          INSERT INTO rebuild_v2.support_ticket_messages
+            (id,ticket_id,sender_id,body,internal_note)
+          VALUES
+            ('92800000-0000-4000-8000-000000000201','92800000-0000-4000-8000-000000000101',
+             '92800000-0000-4000-8000-000000000001','Public attachment message',false),
+            ('92800000-0000-4000-8000-000000000202','92800000-0000-4000-8000-000000000101',
+             '92800000-0000-4000-8000-000000000002','Internal attachment note',true);
+          SQL
+
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF' > "$RUNNER_TEMP/support-public.pdf"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n% internal-only attachment fixture' > "$RUNNER_TEMP/support-internal.pdf"
+          support_agent_jwt="$(make_test_jwt "$support_agent_id")"
+          support_requester_jwt="$(make_test_jwt "$support_requester_id")"
+          support_admin_jwt="$(make_test_jwt "$support_admin_id")"
+          support_outsider_jwt="$(make_test_jwt "$support_outsider_id")"
+
+          upload_support_attachment() {
+            local object_path="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $support_agent_jwt" \
+              --header "Content-Type: application/pdf" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/support-attachments/$object_path"
+          }
+          support_public_upload="$(upload_support_attachment "$support_public_path" "$RUNNER_TEMP/support-public.pdf" "$RUNNER_TEMP/support-public-upload.json")"
+          if [[ "$support_public_upload" != "200" && "$support_public_upload" != "201" ]]; then
+            cat "$RUNNER_TEMP/support-public-upload.json"; echo "Support public attachment upload failed: HTTP $support_public_upload"; exit 1
+          fi
+          support_internal_upload="$(upload_support_attachment "$support_internal_path" "$RUNNER_TEMP/support-internal.pdf" "$RUNNER_TEMP/support-internal-upload.json")"
+          if [[ "$support_internal_upload" != "200" && "$support_internal_upload" != "201" ]]; then
+            cat "$RUNNER_TEMP/support-internal-upload.json"; echo "Support internal attachment fixture upload failed: HTTP $support_internal_upload"; exit 1
+          fi
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<SQL
+          INSERT INTO rebuild_v2.support_ticket_attachments
+            (id,ticket_id,message_id,uploaded_by,storage_path,original_filename,mime_type,size_bytes)
+          VALUES
+            ('$support_public_attachment_id','$support_ticket_id','$support_public_message_id','$support_agent_id',
+             '$support_public_path','public-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/support-public.pdf")),
+            ('$support_internal_attachment_id','$support_ticket_id','$support_internal_message_id','$support_agent_id',
+             '$support_internal_path','internal-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/support-internal.pdf"));
+          SQL
+
+          assert_support_attachment_read_allowed() {
+            local role="$1" jwt="$2" object_path="$3" expected_file="$4"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-read-$role.bin" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/support-attachments/$object_path")"
+            if [[ "$status" != "200" ]]; then
+              echo "FAIL: $role could not read permitted public-message attachment; HTTP $status"; exit 1
+            fi
+            cmp "$expected_file" "$RUNNER_TEMP/support-read-$role.bin"
+            echo "PASS: $role read exact public-message attachment bytes."
+          }
+          assert_support_attachment_read_denied() {
+            local role="$1" jwt="$2" object_path="$3"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-denied-$role.json" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/support-attachments/$object_path")"
+            case "$status" in
+              400|403|404) echo "PASS: $role denied attachment access (HTTP $status)." ;;
+              *) cat "$RUNNER_TEMP/support-denied-$role.json"; echo "FAIL: $role unexpectedly accessed restricted attachment (HTTP $status)"; exit 1 ;;
+            esac
+          }
+
+          assert_support_attachment_read_allowed "requester" "$support_requester_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_allowed "support" "$support_agent_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_allowed "admin" "$support_admin_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_denied "requester-internal-note" "$support_requester_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "support-internal-note" "$support_agent_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "admin-internal-note" "$support_admin_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "unrelated-user" "$support_outsider_jwt" "$support_public_path"
+          assert_support_attachment_read_denied "unrelated-user-internal" "$support_outsider_jwt" "$support_internal_path"
+
+          outsider_upload_status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-outsider-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $support_outsider_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/support-public.pdf" \
+            "$API_URL/storage/v1/object/support-attachments/$support_ticket_id/$support_outsider_id/outsider.pdf")"
+          case "$outsider_upload_status" in
+            400|403|404) echo "PASS: unrelated user cannot upload a support attachment (HTTP $outsider_upload_status)." ;;
+            *) cat "$RUNNER_TEMP/support-outsider-upload.json"; echo "FAIL: unrelated user support upload unexpectedly returned HTTP $outsider_upload_status"; exit 1 ;;
+          esac
+          echo "PASS: support attachment API enforces public-message visibility, hides internal-note files, and rejects unrelated uploads."
+          echo "::endgroup::"
+
       - name: Stop disposable local Supabase stack
         if: always()
         run: supabase stop --no-backup
