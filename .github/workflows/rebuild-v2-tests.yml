@@ -71,20 +71,59 @@ jobs:
           for script in "${scripts[@]}"; do
             echo "::group::Apply $script"
             if [[ "$script" == "supabase/rebuild-v2/051_storage_legacy_policy_guard.sql" ]]; then
-              echo "::group::Prove Storage legacy-policy guard rejects an old policy"
-              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "CREATE POLICY ci_storage_legacy_policy_guard_probe ON storage.objects FOR SELECT TO authenticated USING (false);"
+              echo "::group::Prove Storage legacy-policy guard rejects the exact live legacy-policy inventory"
+              # Mirror the 12 policy names observed on TestDZ-Rebuild, plus one
+              # unknown probe. These deny-all fixtures exist only in this disposable CI database.
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+              CREATE POLICY ci_storage_legacy_policy_guard_probe ON storage.objects FOR SELECT TO authenticated USING (false);
+              CREATE POLICY app_icons_owner_delete ON storage.objects FOR DELETE TO authenticated USING (false);
+              CREATE POLICY app_icons_owner_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK (false);
+              CREATE POLICY app_icons_owner_update ON storage.objects FOR UPDATE TO authenticated USING (false) WITH CHECK (false);
+              CREATE POLICY app_icons_public_read ON storage.objects FOR SELECT TO anon, authenticated USING (false);
+              CREATE POLICY avatars_owner_delete ON storage.objects FOR DELETE TO authenticated USING (false);
+              CREATE POLICY avatars_owner_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK (false);
+              CREATE POLICY avatars_owner_select ON storage.objects FOR SELECT TO authenticated USING (false);
+              CREATE POLICY avatars_owner_update ON storage.objects FOR UPDATE TO authenticated USING (false) WITH CHECK (false);
+              CREATE POLICY developer_feedback_attachments_storage_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK (false);
+              CREATE POLICY developer_feedback_attachments_storage_select ON storage.objects FOR SELECT TO authenticated USING (false);
+              CREATE POLICY support_attachments_insert_participants ON storage.objects FOR INSERT TO authenticated WITH CHECK (false);
+              CREATE POLICY support_attachments_select_participants ON storage.objects FOR SELECT TO authenticated USING (false);
+              SQL
               if psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script" > "$RUNNER_TEMP/storage-guard-probe.log" 2>&1; then
-                echo "FAIL: Storage guard accepted a deliberately-added legacy policy"
+                echo "FAIL: Storage guard accepted the live legacy-policy inventory"
                 exit 1
               fi
-              if ! grep -Fq "ci_storage_legacy_policy_guard_probe" "$RUNNER_TEMP/storage-guard-probe.log"; then
-                cat "$RUNNER_TEMP/storage-guard-probe.log"
-                echo "FAIL: Storage guard did not identify the deliberate probe policy"
-                exit 1
-              fi
-              echo "PASS: Storage guard rejected and identified the deliberate legacy-policy probe."
-              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_delete ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_insert ON storage.objects; DROP POLICY IF EXISTS app_icons_owner_update ON storage.objects; DROP POLICY IF EXISTS app_icons_public_read ON storage.objects; DROP POLICY IF EXISTS avatars_owner_delete ON storage.objects; DROP POLICY IF EXISTS avatars_owner_insert ON storage.objects; DROP POLICY IF EXISTS avatars_owner_select ON storage.objects; DROP POLICY IF EXISTS avatars_owner_update ON storage.objects; DROP POLICY IF EXISTS report_evidence_insert_active_assignment ON storage.objects; DROP POLICY IF EXISTS report_evidence_select_authorized_participants ON storage.objects; DROP POLICY IF EXISTS support_attachments_insert_participants ON storage.objects; DROP POLICY IF EXISTS support_attachments_select_participants ON storage.objects;"
-              echo "PASS: Retired only the explicitly-listed legacy policies from the disposable CI database."
+              legacy_policies=(
+                ci_storage_legacy_policy_guard_probe
+                app_icons_owner_delete app_icons_owner_insert app_icons_owner_update app_icons_public_read
+                avatars_owner_delete avatars_owner_insert avatars_owner_select avatars_owner_update
+                developer_feedback_attachments_storage_insert developer_feedback_attachments_storage_select
+                support_attachments_insert_participants support_attachments_select_participants
+              )
+              for policy in "${legacy_policies[@]}"; do
+                if ! grep -Fq "$policy" "$RUNNER_TEMP/storage-guard-probe.log"; then
+                  cat "$RUNNER_TEMP/storage-guard-probe.log"
+                  echo "FAIL: Storage guard did not identify expected legacy policy: $policy"
+                  exit 1
+                fi
+              done
+              echo "PASS: Storage guard rejected and identified all 12 observed legacy policies plus the unknown probe."
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+              DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects;
+              DROP POLICY app_icons_owner_delete ON storage.objects;
+              DROP POLICY app_icons_owner_insert ON storage.objects;
+              DROP POLICY app_icons_owner_update ON storage.objects;
+              DROP POLICY app_icons_public_read ON storage.objects;
+              DROP POLICY avatars_owner_delete ON storage.objects;
+              DROP POLICY avatars_owner_insert ON storage.objects;
+              DROP POLICY avatars_owner_select ON storage.objects;
+              DROP POLICY avatars_owner_update ON storage.objects;
+              DROP POLICY developer_feedback_attachments_storage_insert ON storage.objects;
+              DROP POLICY developer_feedback_attachments_storage_select ON storage.objects;
+              DROP POLICY support_attachments_insert_participants ON storage.objects;
+              DROP POLICY support_attachments_select_participants ON storage.objects;
+              SQL
+              echo "PASS: Removed only the exact disposable legacy-policy fixtures from the CI database."
             fi
             psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script"
             if [[ "$script" == "supabase/rebuild-v2/006_storage_policies.sql" ]]; then
