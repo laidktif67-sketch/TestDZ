@@ -658,6 +658,138 @@ jobs:
           echo "PASS: support attachment API enforces public-message visibility, hides internal-note files, and rejects unrelated uploads."
           echo "::endgroup::"
 
+
+          echo "::group::Developer feedback attachments Storage HTTP privacy contract"
+          df_developer_id="93800000-0000-4000-8000-000000000001"
+          df_tester_id="93800000-0000-4000-8000-000000000002"
+          df_other_developer_id="93800000-0000-4000-8000-000000000003"
+          df_app_id="93800000-0000-4000-8000-000000000101"
+          df_test_id="93800000-0000-4000-8000-000000000102"
+          df_cohort_id="93800000-0000-4000-8000-000000000103"
+          df_assignment_id="93800000-0000-4000-8000-000000000104"
+          df_feedback_id="93800000-0000-4000-8000-000000000105"
+          df_developer_attachment_id="93800000-0000-4000-8000-000000000201"
+          df_tester_attachment_id="93800000-0000-4000-8000-000000000202"
+          df_developer_path="$df_feedback_id/$df_developer_id/$df_developer_attachment_id-developer-proof.pdf"
+          df_tester_path="$df_feedback_id/$df_tester_id/$df_tester_attachment_id-tester-proof.pdf"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO auth.users
+            (id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+          VALUES
+            ('93800000-0000-4000-8000-000000000001','authenticated','authenticated','storage-feedback-developer@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Feedback Developer"}'::jsonb,now(),now()),
+            ('93800000-0000-4000-8000-000000000002','authenticated','authenticated','storage-feedback-tester@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Feedback Tester"}'::jsonb,now(),now()),
+            ('93800000-0000-4000-8000-000000000003','authenticated','authenticated','storage-feedback-outsider@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Other Developer"}'::jsonb,now(),now());
+          DELETE FROM rebuild_v2.user_roles WHERE user_id IN
+            ('93800000-0000-4000-8000-000000000001','93800000-0000-4000-8000-000000000002','93800000-0000-4000-8000-000000000003');
+          INSERT INTO rebuild_v2.user_roles(user_id,role) VALUES
+            ('93800000-0000-4000-8000-000000000001','developer'),
+            ('93800000-0000-4000-8000-000000000002','tester'),
+            ('93800000-0000-4000-8000-000000000003','developer');
+          INSERT INTO rebuild_v2.apps(id,developer_id,name,package_name,description,category)
+          VALUES('93800000-0000-4000-8000-000000000101','93800000-0000-4000-8000-000000000001',
+            'Storage Feedback Fixture','dz.testdz.storagefeedback','Synthetic app for Storage HTTP contract.','tools');
+          INSERT INTO rebuild_v2.tests(id,app_id,developer_id,title,description,test_type,min_testers)
+          VALUES('93800000-0000-4000-8000-000000000102','93800000-0000-4000-8000-000000000101',
+            '93800000-0000-4000-8000-000000000001','Storage Feedback Test',
+            'Synthetic test used for developer feedback Storage authorization.','usability',1);
+          INSERT INTO rebuild_v2.cohorts(id,name,capacity,created_by)
+          VALUES('93800000-0000-4000-8000-000000000103','Storage Feedback Cohort',1,
+            '93800000-0000-4000-8000-000000000001');
+          INSERT INTO rebuild_v2.cohort_tests(cohort_id,test_id,developer_id)
+          VALUES('93800000-0000-4000-8000-000000000103','93800000-0000-4000-8000-000000000102',
+            '93800000-0000-4000-8000-000000000001');
+          INSERT INTO rebuild_v2.assignments(id,cohort_id,test_id,tester_id,status)
+          VALUES('93800000-0000-4000-8000-000000000104','93800000-0000-4000-8000-000000000103',
+            '93800000-0000-4000-8000-000000000102','93800000-0000-4000-8000-000000000002','completed');
+          INSERT INTO rebuild_v2.feedback(id,assignment_id,tester_id,category,body,rating)
+          VALUES('93800000-0000-4000-8000-000000000105','93800000-0000-4000-8000-000000000104',
+            '93800000-0000-4000-8000-000000000002','usability',
+            'Synthetic feedback body for Storage API privacy contract.','4');
+          SQL
+
+          df_developer_jwt="$(make_test_jwt "$df_developer_id")"
+          df_tester_jwt="$(make_test_jwt "$df_tester_id")"
+          df_outsider_jwt="$(make_test_jwt "$df_other_developer_id")"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\nDeveloper-origin attachment fixture' > "$RUNNER_TEMP/feedback-developer.pdf"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\nTester-origin attachment fixture' > "$RUNNER_TEMP/feedback-tester.pdf"
+
+          upload_feedback_attachment() {
+            local role="$1" jwt="$2" object_path="$3" file="$4" output="$5"
+            local status
+            status="$(curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: application/pdf" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/developer-feedback-attachments/$object_path")"
+            if [[ "$status" != "200" && "$status" != "201" ]]; then
+              cat "$output"; echo "FAIL: $role developer-feedback attachment upload returned HTTP $status"; exit 1
+            fi
+            echo "PASS: $role uploaded developer-feedback attachment."
+          }
+          upload_feedback_attachment "owning-developer" "$df_developer_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf" "$RUNNER_TEMP/feedback-developer-upload.json"
+          upload_feedback_attachment "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester-upload.json" "$RUNNER_TEMP/feedback-tester-upload.json"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<SQL
+          INSERT INTO rebuild_v2.developer_feedback_attachments
+            (id,feedback_id,uploaded_by,storage_path,original_filename,mime_type,size_bytes)
+          VALUES
+            ('$df_developer_attachment_id','$df_feedback_id','$df_developer_id','$df_developer_path',
+             'developer-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/feedback-developer.pdf")),
+            ('$df_tester_attachment_id','$df_feedback_id','$df_tester_id','$df_tester_path',
+             'tester-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/feedback-tester.pdf"));
+          SQL
+
+          assert_feedback_attachment_read_allowed() {
+            local role="$1" jwt="$2" object_path="$3" expected_file="$4"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-read-$role.bin" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/developer-feedback-attachments/$object_path")"
+            if [[ "$status" != "200" ]]; then
+              echo "FAIL: $role could not read authorized developer-feedback attachment; HTTP $status"; exit 1
+            fi
+            cmp "$expected_file" "$RUNNER_TEMP/feedback-read-$role.bin"
+            echo "PASS: $role read exact authorized developer-feedback attachment bytes."
+          }
+          assert_feedback_attachment_read_denied() {
+            local role="$1" jwt="$2" object_path="$3"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-denied-$role.json" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/developer-feedback-attachments/$object_path")"
+            case "$status" in
+              400|401|403|404) echo "PASS: $role denied developer-feedback attachment access (HTTP $status)." ;;
+              *) cat "$RUNNER_TEMP/feedback-denied-$role.json"; echo "FAIL: $role unexpectedly accessed developer-feedback attachment (HTTP $status)"; exit 1 ;;
+            esac
+          }
+
+          assert_feedback_attachment_read_allowed "owning-developer" "$df_developer_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf"
+          assert_feedback_attachment_read_allowed "feedback-tester" "$df_tester_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf"
+          assert_feedback_attachment_read_allowed "owning-developer" "$df_developer_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf"
+          assert_feedback_attachment_read_allowed "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf"
+          assert_feedback_attachment_read_denied "unrelated-developer" "$df_outsider_jwt" "$df_developer_path"
+          assert_feedback_attachment_read_denied "anonymous" "" "$df_developer_path"
+
+          outsider_upload_status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-outsider-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $df_outsider_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/feedback-developer.pdf" \
+            "$API_URL/storage/v1/object/developer-feedback-attachments/$df_feedback_id/$df_other_developer_id/outsider.pdf")"
+          case "$outsider_upload_status" in
+            400|403|404) echo "PASS: unrelated developer cannot upload to foreign feedback (HTTP $outsider_upload_status)." ;;
+            *) cat "$RUNNER_TEMP/feedback-outsider-upload.json"; echo "FAIL: unrelated developer feedback upload unexpectedly returned HTTP $outsider_upload_status"; exit 1 ;;
+          esac
+
+          mismatched_path_status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-mismatch-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $df_developer_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/feedback-developer.pdf" \
+            "$API_URL/storage/v1/object/developer-feedback-attachments/$df_feedback_id/$df_tester_id/mismatched-owner.pdf")"
+          case "$mismatched_path_status" in
+            400|403|404) echo "PASS: developer cannot upload using another user's folder segment (HTTP $mismatched_path_status)." ;;
+            *) cat "$RUNNER_TEMP/feedback-mismatch-upload.json"; echo "FAIL: mismatched feedback attachment path unexpectedly returned HTTP $mismatched_path_status"; exit 1 ;;
+          esac
+          echo "PASS: developer-feedback Storage API enforces feedback membership, uploader folder ownership, metadata-backed reads, and outsider denial."
+          echo "::endgroup::"
+
       - name: Stop disposable local Supabase stack
         if: always()
         run: supabase stop --no-backup
