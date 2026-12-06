@@ -727,7 +727,7 @@ jobs:
             echo "PASS: $role uploaded developer-feedback attachment."
           }
           upload_feedback_attachment "owning-developer" "$df_developer_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf" "$RUNNER_TEMP/feedback-developer-upload.json"
-          upload_feedback_attachment "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester-upload.json" "$RUNNER_TEMP/feedback-tester-upload.json"
+          upload_feedback_attachment "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf" "$RUNNER_TEMP/feedback-tester-upload.json"
 
           psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<SQL
           INSERT INTO rebuild_v2.developer_feedback_attachments
