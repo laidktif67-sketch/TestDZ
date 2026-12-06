@@ -94,7 +94,7 @@ jobs:
                 fi
               done
               echo "PASS: Storage guard rejected and identified all 12 observed legacy policies plus the unknown probe."
-              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects;"
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects; DROP POLICY app_icons_owner_delete ON storage.objects; DROP POLICY app_icons_owner_insert ON storage.objects; DROP POLICY app_icons_owner_update ON storage.objects; DROP POLICY app_icons_public_read ON storage.objects; DROP POLICY avatars_owner_delete ON storage.objects; DROP POLICY avatars_owner_insert ON storage.objects; DROP POLICY avatars_owner_select ON storage.objects; DROP POLICY avatars_owner_update ON storage.objects; DROP POLICY developer_feedback_attachments_storage_insert ON storage.objects; DROP POLICY developer_feedback_attachments_storage_select ON storage.objects; DROP POLICY support_attachments_insert_participants ON storage.objects; DROP POLICY support_attachments_select_participants ON storage.objects;"
               echo "PASS: Removed only the exact disposable legacy-policy fixtures from the CI database."
             fi
             psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script"
