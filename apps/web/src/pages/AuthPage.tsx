@@ -147,7 +147,7 @@ function AuthPage() {
           emailRedirectTo: authCallbackUrl,
         });
         if (authError) throw authError;
-        if (data.session) navigate(nextRoute ?? await getPostAuthRoute(data.session.user.id), { replace: true });
+        if (data.session) navigate(nextRoute ?? await getPostAuthRoute(data.session.user.id, { requestDeveloperRole: true }), { replace: true });
         else navigate(`/verify-email?email=${encodeURIComponent(email.trim())}${nextRoute ? "&next=" + encodeURIComponent(nextRoute) : ""}`, { replace: true });
       } else {
         const { data, error: authError } = await identityApi.signInWithPassword(email.trim(), password);
