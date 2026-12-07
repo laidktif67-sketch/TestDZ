@@ -29,7 +29,8 @@ export default function AuthCallbackPage() {
           return;
         }
         const nextRoute = getSafeAuthRedirect(new URLSearchParams(window.location.search).get("next"));
-        const route = nextRoute ?? await getPostAuthRoute(data.session.user.id);
+        const postAuthRoute = await getPostAuthRoute(data.session.user.id, { requestDeveloperRole: true });
+        const route = nextRoute ?? postAuthRoute;
         if (active) navigate(route, { replace: true });
       } catch {
         if (active) setMessage("تعذر إكمال المصادقة أو التحقق من إعداد الحساب. حدّث الصفحة أو حاول مجدداً.");

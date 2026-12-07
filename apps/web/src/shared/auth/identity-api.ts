@@ -56,6 +56,12 @@ export const identityApi = {
     });
   },
 
+  requestDeveloperRole(reason: string) {
+    return getAppDataClient().rpc("request_developer_role", {
+      p_reason: reason,
+    });
+  },
+
   signUp({ email, password, metadata, emailRedirectTo }: IdentitySignUpInput) {
     return getClient().auth.signUp({
       email,

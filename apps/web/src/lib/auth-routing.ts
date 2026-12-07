@@ -1,4 +1,5 @@
 import { profilesApi } from "../features/profiles/profiles-api";
+import { identityApi } from "../shared/auth/identity-api";
 
 export function translateAuthError(message: string) {
   const value = message.toLowerCase();
@@ -10,7 +11,26 @@ export function translateAuthError(message: string) {
   return "تعذر إكمال العملية. تحقق من البيانات وحاول مرة أخرى.";
 }
 
-export async function getPostAuthRoute(userId: string): Promise<"/tester-dashboard" | "/onboarding"> {
+export async function getPostAuthRoute(
+  userId: string,
+  options: { requestDeveloperRole?: boolean } = {},
+): Promise<"/tester-dashboard" | "/onboarding"> {
+  if (options.requestDeveloperRole) {
+    const { data, error } = await identityApi.getCurrentUser();
+    if (error) throw error;
+
+    // User metadata is used only to create a role request, never to authorize access.
+    if (data.user?.id === userId && data.user.user_metadata?.account_type === "developer") {
+      const roles = await identityApi.getUserRoles(userId);
+      if (!roles.includes("developer")) {
+        const { error: requestError } = await identityApi.requestDeveloperRole(
+          "Developer access requested during account registration.",
+        );
+        if (requestError) throw requestError;
+      }
+    }
+  }
+
   const { data: profile, error } = await profilesApi.getOnboardingStatus(userId);
   if (error) throw error;
   return profile?.onboarding_completed_at ? "/tester-dashboard" : "/onboarding";
