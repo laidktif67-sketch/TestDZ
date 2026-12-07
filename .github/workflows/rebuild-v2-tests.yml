@@ -3,6 +3,7 @@ name: Rebuild V2 isolated database tests
 on:
   push:
     branches:
+      - fix/rebuild-v2-readiness
       - rebuild/testdz-v2
       - work/assignment-review-lifecycle
       - reorg/assignment-lifecycle-clean-v1
@@ -62,13 +63,42 @@ jobs:
           test -n "${DB_URL:-}" || { echo "DB_URL was not exported by Supabase CLI"; exit 1; }
 
           scripts=(supabase/rebuild-v2/[0-9][0-9][0-9]_*.sql)
-          if [ "${#scripts[@]}" -ne 50 ]; then
-            echo "Expected exactly 50 candidate SQL scripts; found ${#scripts[@]}"
+          if [ "${#scripts[@]}" -ne 51 ]; then
+            echo "Expected exactly 51 candidate SQL scripts; found ${#scripts[@]}"
             exit 1
           fi
 
           for script in "${scripts[@]}"; do
             echo "::group::Apply $script"
+            if [[ "$script" == "supabase/rebuild-v2/051_storage_legacy_policy_guard.sql" ]]; then
+              echo "::group::Prove Storage legacy-policy guard rejects the exact live legacy-policy inventory"
+              # Combine the live TestDZ-Rebuild inventory (developer-feedback policies)
+              # with the disposable local Supabase baseline's report-evidence policies,
+              # plus an unknown probe. All added fixtures are deny-all and CI-local only.
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "CREATE POLICY developer_feedback_attachments_storage_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK (false); CREATE POLICY developer_feedback_attachments_storage_select ON storage.objects FOR SELECT TO authenticated USING (false); CREATE POLICY ci_storage_legacy_policy_guard_probe ON storage.objects FOR SELECT TO authenticated USING (false);"
+              if psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script" > "$RUNNER_TEMP/storage-guard-probe.log" 2>&1; then
+                echo "FAIL: Storage guard accepted the live legacy-policy inventory"
+                exit 1
+              fi
+              legacy_policies=(
+                ci_storage_legacy_policy_guard_probe
+                app_icons_owner_delete app_icons_owner_insert app_icons_owner_update app_icons_public_read
+                avatars_owner_delete avatars_owner_insert avatars_owner_select avatars_owner_update
+                developer_feedback_attachments_storage_insert developer_feedback_attachments_storage_select
+                report_evidence_insert_active_assignment report_evidence_select_authorized_participants
+                support_attachments_insert_participants support_attachments_select_participants
+              )
+              for policy in "${legacy_policies[@]}"; do
+                if ! grep -Fq "$policy" "$RUNNER_TEMP/storage-guard-probe.log"; then
+                  cat "$RUNNER_TEMP/storage-guard-probe.log"
+                  echo "FAIL: Storage guard did not identify expected legacy policy: $policy"
+                  exit 1
+                fi
+              done
+              echo "PASS: Storage guard rejected and identified all 12 observed legacy policies plus the unknown probe."
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "DROP POLICY ci_storage_legacy_policy_guard_probe ON storage.objects; DROP POLICY app_icons_owner_delete ON storage.objects; DROP POLICY app_icons_owner_insert ON storage.objects; DROP POLICY app_icons_owner_update ON storage.objects; DROP POLICY app_icons_public_read ON storage.objects; DROP POLICY avatars_owner_delete ON storage.objects; DROP POLICY avatars_owner_insert ON storage.objects; DROP POLICY avatars_owner_select ON storage.objects; DROP POLICY avatars_owner_update ON storage.objects; DROP POLICY developer_feedback_attachments_storage_insert ON storage.objects; DROP POLICY developer_feedback_attachments_storage_select ON storage.objects; DROP POLICY report_evidence_insert_active_assignment ON storage.objects; DROP POLICY report_evidence_select_authorized_participants ON storage.objects; DROP POLICY support_attachments_insert_participants ON storage.objects; DROP POLICY support_attachments_select_participants ON storage.objects;"
+              echo "PASS: Removed only the exact disposable legacy-policy fixtures from the CI database."
+            fi
             psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$script"
             if [[ "$script" == "supabase/rebuild-v2/006_storage_policies.sql" ]]; then
               echo "::group::Phase-one security contract"
@@ -107,6 +137,7 @@ jobs:
             supabase/rebuild-v2/tests/026_developer_test_monitoring_privacy_contract.sql
             supabase/rebuild-v2/tests/027_role_explicit_support_ticket_creation_contract.sql
             supabase/rebuild-v2/tests/028_developer_test_invitations_contract.sql
+            supabase/rebuild-v2/tests/051_auth_email_confirmation_contract.sql
           )
 
           for contract in "${contracts[@]}"; do
@@ -434,6 +465,329 @@ jobs:
           assert_medical_read_denied "anonymous" ""
           echo "::endgroup::"
 
+          echo "::endgroup::"
+
+          echo "::group::App icon Storage HTTP authorization and upsert contract"
+          app_id="$(psql "$DB_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT id FROM rebuild_v2.apps WHERE developer_id='80000000-0000-4000-8000-000000000001' ORDER BY created_at DESC LIMIT 1;")"
+          test -n "$app_id" || { echo "App icon contract requires the developer-owned app fixture"; exit 1; }
+          icon_path="80000000-0000-4000-8000-000000000001/$app_id/icon.png"
+          icon_file_a="$RUNNER_TEMP/app-icon-a.png"
+          icon_file_b="$RUNNER_TEMP/app-icon-b.png"
+          python3 - "$icon_file_a" "$icon_file_b" <<'PY'
+          import struct,sys,zlib
+          def png(path, rgba):
+              def chunk(kind,data):
+                  return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
+              raw=b"\x00"+bytes(rgba)
+              data=(b"\x89PNG\r\n\x1a\n"+
+                    chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))
+              with open(path,"wb") as f: f.write(data)
+          png(sys.argv[1],(255,0,0,255))
+          png(sys.argv[2],(0,0,255,255))
+          PY
+
+          upload_icon() {
+            local jwt="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: image/png" --header "x-upsert: true" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/app-icons/$icon_path"
+          }
+          icon_owner_first="$(upload_icon "$developer_jwt" "$icon_file_a" "$RUNNER_TEMP/icon-owner-first.json")"
+          if [[ "$icon_owner_first" != "200" && "$icon_owner_first" != "201" ]]; then
+            cat "$RUNNER_TEMP/icon-owner-first.json"; echo "App owner initial icon upload failed: HTTP $icon_owner_first"; exit 1
+          fi
+          icon_owner_upsert="$(upload_icon "$developer_jwt" "$icon_file_b" "$RUNNER_TEMP/icon-owner-upsert.json")"
+          if [[ "$icon_owner_upsert" != "200" && "$icon_owner_upsert" != "201" ]]; then
+            cat "$RUNNER_TEMP/icon-owner-upsert.json"; echo "App owner icon upsert failed: HTTP $icon_owner_upsert"; exit 1
+          fi
+          curl --silent --show-error --fail --output "$RUNNER_TEMP/icon-public-download.png" \
+            --header "apikey: $ANON_KEY" "$API_URL/storage/v1/object/public/app-icons/$icon_path"
+          cmp "$icon_file_b" "$RUNNER_TEMP/icon-public-download.png"
+          icon_outsider="$(upload_icon "$other_developer_jwt" "$icon_file_a" "$RUNNER_TEMP/icon-outsider.json")"
+          case "$icon_outsider" in
+            400|403|404) echo "PASS: unrelated developer cannot overwrite an app icon (HTTP $icon_outsider)." ;;
+            *) cat "$RUNNER_TEMP/icon-outsider.json"; echo "FAIL: unrelated developer app icon write unexpectedly returned HTTP $icon_outsider"; exit 1 ;;
+          esac
+          echo "PASS: app owner uploaded and replaced icon; public read returned exact replacement bytes."
+
+          echo "::endgroup::"
+          echo "::group::Avatar Storage HTTP ownership and upsert contract"
+          avatar_path="80000000-0000-4000-8000-000000000003/avatar.png"
+          upload_avatar() {
+            local jwt="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: image/png" --header "x-upsert: true" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/avatars/$avatar_path"
+          }
+          avatar_owner_first="$(upload_avatar "$tester_jwt" "$icon_file_a" "$RUNNER_TEMP/avatar-owner-first.json")"
+          if [[ "$avatar_owner_first" != "200" && "$avatar_owner_first" != "201" ]]; then
+            cat "$RUNNER_TEMP/avatar-owner-first.json"; echo "Avatar owner initial upload failed: HTTP $avatar_owner_first"; exit 1
+          fi
+          avatar_owner_upsert="$(upload_avatar "$tester_jwt" "$icon_file_b" "$RUNNER_TEMP/avatar-owner-upsert.json")"
+          if [[ "$avatar_owner_upsert" != "200" && "$avatar_owner_upsert" != "201" ]]; then
+            cat "$RUNNER_TEMP/avatar-owner-upsert.json"; echo "Avatar owner upsert failed: HTTP $avatar_owner_upsert"; exit 1
+          fi
+          curl --silent --show-error --fail --output "$RUNNER_TEMP/avatar-public-download.png" \
+            --header "apikey: $ANON_KEY" "$API_URL/storage/v1/object/public/avatars/$avatar_path"
+          cmp "$icon_file_b" "$RUNNER_TEMP/avatar-public-download.png"
+          avatar_outsider="$(upload_avatar "$other_tester_jwt" "$icon_file_a" "$RUNNER_TEMP/avatar-outsider.json")"
+          case "$avatar_outsider" in
+            400|403|404) echo "PASS: another tester cannot overwrite the avatar (HTTP $avatar_outsider)." ;;
+            *) cat "$RUNNER_TEMP/avatar-outsider.json"; echo "FAIL: non-owner avatar write unexpectedly returned HTTP $avatar_outsider"; exit 1 ;;
+          esac
+          echo "PASS: avatar owner uploaded and replaced avatar; public read returned exact replacement bytes."
+          echo "::endgroup::"
+
+
+          echo "::group::Support attachments Storage HTTP privacy contract"
+          support_ticket_id="92800000-0000-4000-8000-000000000101"
+          support_requester_id="92800000-0000-4000-8000-000000000001"
+          support_agent_id="92800000-0000-4000-8000-000000000002"
+          support_admin_id="92800000-0000-4000-8000-000000000003"
+          support_outsider_id="92800000-0000-4000-8000-000000000004"
+          support_public_message_id="92800000-0000-4000-8000-000000000201"
+          support_internal_message_id="92800000-0000-4000-8000-000000000202"
+          support_public_attachment_id="92800000-0000-4000-8000-000000000301"
+          support_internal_attachment_id="92800000-0000-4000-8000-000000000302"
+          support_public_path="$support_ticket_id/$support_agent_id/$support_public_attachment_id-public-proof.pdf"
+          support_internal_path="$support_ticket_id/$support_agent_id/$support_internal_attachment_id-internal-proof.pdf"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO auth.users
+            (id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+          VALUES
+            ('92800000-0000-4000-8000-000000000001','authenticated','authenticated','storage-support-requester@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Requester"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000002','authenticated','authenticated','storage-support-agent@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Support"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000003','authenticated','authenticated','storage-support-admin@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Admin"}'::jsonb,now(),now()),
+            ('92800000-0000-4000-8000-000000000004','authenticated','authenticated','storage-support-outsider@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Outsider"}'::jsonb,now(),now());
+          INSERT INTO rebuild_v2.user_roles(user_id,role) VALUES
+            ('92800000-0000-4000-8000-000000000002','support'),
+            ('92800000-0000-4000-8000-000000000003','admin');
+          INSERT INTO rebuild_v2.support_tickets
+            (id,user_id,requester_role,subject,category,description,status)
+          VALUES
+            ('92800000-0000-4000-8000-000000000101','92800000-0000-4000-8000-000000000001',
+             'tester','Storage privacy fixture','technical',
+             'Synthetic support ticket for Storage API visibility tests.','open');
+          INSERT INTO rebuild_v2.support_ticket_messages
+            (id,ticket_id,sender_id,body,internal_note)
+          VALUES
+            ('92800000-0000-4000-8000-000000000201','92800000-0000-4000-8000-000000000101',
+             '92800000-0000-4000-8000-000000000001','Public attachment message',false),
+            ('92800000-0000-4000-8000-000000000202','92800000-0000-4000-8000-000000000101',
+             '92800000-0000-4000-8000-000000000002','Internal attachment note',true);
+          SQL
+
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF' > "$RUNNER_TEMP/support-public.pdf"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n% internal-only attachment fixture' > "$RUNNER_TEMP/support-internal.pdf"
+          support_agent_jwt="$(make_test_jwt "$support_agent_id")"
+          support_requester_jwt="$(make_test_jwt "$support_requester_id")"
+          support_admin_jwt="$(make_test_jwt "$support_admin_id")"
+          support_outsider_jwt="$(make_test_jwt "$support_outsider_id")"
+
+          upload_support_attachment() {
+            local object_path="$1" file="$2" output="$3"
+            curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $support_agent_jwt" \
+              --header "Content-Type: application/pdf" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/support-attachments/$object_path"
+          }
+          support_public_upload="$(upload_support_attachment "$support_public_path" "$RUNNER_TEMP/support-public.pdf" "$RUNNER_TEMP/support-public-upload.json")"
+          if [[ "$support_public_upload" != "200" && "$support_public_upload" != "201" ]]; then
+            cat "$RUNNER_TEMP/support-public-upload.json"; echo "Support public attachment upload failed: HTTP $support_public_upload"; exit 1
+          fi
+          support_internal_upload="$(upload_support_attachment "$support_internal_path" "$RUNNER_TEMP/support-internal.pdf" "$RUNNER_TEMP/support-internal-upload.json")"
+          if [[ "$support_internal_upload" != "200" && "$support_internal_upload" != "201" ]]; then
+            cat "$RUNNER_TEMP/support-internal-upload.json"; echo "Support internal attachment fixture upload failed: HTTP $support_internal_upload"; exit 1
+          fi
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<SQL
+          INSERT INTO rebuild_v2.support_ticket_attachments
+            (id,ticket_id,message_id,uploaded_by,storage_path,original_filename,mime_type,size_bytes)
+          VALUES
+            ('$support_public_attachment_id','$support_ticket_id','$support_public_message_id','$support_agent_id',
+             '$support_public_path','public-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/support-public.pdf")),
+            ('$support_internal_attachment_id','$support_ticket_id','$support_internal_message_id','$support_agent_id',
+             '$support_internal_path','internal-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/support-internal.pdf"));
+          SQL
+
+          assert_support_attachment_read_allowed() {
+            local role="$1" jwt="$2" object_path="$3" expected_file="$4"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-read-$role.bin" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/support-attachments/$object_path")"
+            if [[ "$status" != "200" ]]; then
+              echo "FAIL: $role could not read permitted public-message attachment; HTTP $status"; exit 1
+            fi
+            cmp "$expected_file" "$RUNNER_TEMP/support-read-$role.bin"
+            echo "PASS: $role read exact public-message attachment bytes."
+          }
+          assert_support_attachment_read_denied() {
+            local role="$1" jwt="$2" object_path="$3"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-denied-$role.json" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/support-attachments/$object_path")"
+            case "$status" in
+              400|403|404) echo "PASS: $role denied attachment access (HTTP $status)." ;;
+              *) cat "$RUNNER_TEMP/support-denied-$role.json"; echo "FAIL: $role unexpectedly accessed restricted attachment (HTTP $status)"; exit 1 ;;
+            esac
+          }
+
+          assert_support_attachment_read_allowed "requester" "$support_requester_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_allowed "support" "$support_agent_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_allowed "admin" "$support_admin_jwt" "$support_public_path" "$RUNNER_TEMP/support-public.pdf"
+          assert_support_attachment_read_denied "requester-internal-note" "$support_requester_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "support-internal-note" "$support_agent_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "admin-internal-note" "$support_admin_jwt" "$support_internal_path"
+          assert_support_attachment_read_denied "unrelated-user" "$support_outsider_jwt" "$support_public_path"
+          assert_support_attachment_read_denied "unrelated-user-internal" "$support_outsider_jwt" "$support_internal_path"
+
+          outsider_upload_status="$(curl --silent --show-error --output "$RUNNER_TEMP/support-outsider-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $support_outsider_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/support-public.pdf" \
+            "$API_URL/storage/v1/object/support-attachments/$support_ticket_id/$support_outsider_id/outsider.pdf")"
+          case "$outsider_upload_status" in
+            400|403|404) echo "PASS: unrelated user cannot upload a support attachment (HTTP $outsider_upload_status)." ;;
+            *) cat "$RUNNER_TEMP/support-outsider-upload.json"; echo "FAIL: unrelated user support upload unexpectedly returned HTTP $outsider_upload_status"; exit 1 ;;
+          esac
+          echo "PASS: support attachment API enforces public-message visibility, hides internal-note files, and rejects unrelated uploads."
+          echo "::endgroup::"
+
+
+          echo "::group::Developer feedback attachments Storage HTTP privacy contract"
+          df_developer_id="93800000-0000-4000-8000-000000000001"
+          df_tester_id="93800000-0000-4000-8000-000000000002"
+          df_other_developer_id="93800000-0000-4000-8000-000000000003"
+          df_app_id="93800000-0000-4000-8000-000000000101"
+          df_test_id="93800000-0000-4000-8000-000000000102"
+          df_cohort_id="93800000-0000-4000-8000-000000000103"
+          df_assignment_id="93800000-0000-4000-8000-000000000104"
+          df_feedback_id="93800000-0000-4000-8000-000000000105"
+          df_developer_attachment_id="93800000-0000-4000-8000-000000000201"
+          df_tester_attachment_id="93800000-0000-4000-8000-000000000202"
+          df_developer_path="$df_feedback_id/$df_developer_id/$df_developer_attachment_id-developer-proof.pdf"
+          df_tester_path="$df_feedback_id/$df_tester_id/$df_tester_attachment_id-tester-proof.pdf"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO auth.users
+            (id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+          VALUES
+            ('93800000-0000-4000-8000-000000000001','authenticated','authenticated','storage-feedback-developer@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Feedback Developer"}'::jsonb,now(),now()),
+            ('93800000-0000-4000-8000-000000000002','authenticated','authenticated','storage-feedback-tester@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Feedback Tester"}'::jsonb,now(),now()),
+            ('93800000-0000-4000-8000-000000000003','authenticated','authenticated','storage-feedback-outsider@example.invalid','',now(),'{"provider":"email","providers":["email"]}'::jsonb,'{"name":"Other Developer"}'::jsonb,now(),now());
+          DELETE FROM rebuild_v2.user_roles WHERE user_id IN
+            ('93800000-0000-4000-8000-000000000001','93800000-0000-4000-8000-000000000002','93800000-0000-4000-8000-000000000003');
+          INSERT INTO rebuild_v2.user_roles(user_id,role) VALUES
+            ('93800000-0000-4000-8000-000000000001','developer'),
+            ('93800000-0000-4000-8000-000000000002','tester'),
+            ('93800000-0000-4000-8000-000000000003','developer');
+          INSERT INTO rebuild_v2.apps(id,developer_id,name,package_name,description,category)
+          VALUES('93800000-0000-4000-8000-000000000101','93800000-0000-4000-8000-000000000001',
+            'Storage Feedback Fixture','dz.testdz.storagefeedback','Synthetic app for Storage HTTP contract.','tools');
+          INSERT INTO rebuild_v2.tests(id,app_id,developer_id,title,description,test_type,min_testers)
+          VALUES('93800000-0000-4000-8000-000000000102','93800000-0000-4000-8000-000000000101',
+            '93800000-0000-4000-8000-000000000001','Storage Feedback Test',
+            'Synthetic test used for developer feedback Storage authorization.','usability',1);
+          INSERT INTO rebuild_v2.cohorts(id,name,capacity,created_by)
+          VALUES('93800000-0000-4000-8000-000000000103','Storage Feedback Cohort',1,
+            '93800000-0000-4000-8000-000000000001');
+          INSERT INTO rebuild_v2.cohort_tests(cohort_id,test_id,developer_id)
+          VALUES('93800000-0000-4000-8000-000000000103','93800000-0000-4000-8000-000000000102',
+            '93800000-0000-4000-8000-000000000001');
+          INSERT INTO rebuild_v2.assignments(id,cohort_id,test_id,tester_id,status)
+          VALUES('93800000-0000-4000-8000-000000000104','93800000-0000-4000-8000-000000000103',
+            '93800000-0000-4000-8000-000000000102','93800000-0000-4000-8000-000000000002','completed');
+          INSERT INTO rebuild_v2.feedback(id,assignment_id,tester_id,category,body,rating)
+          VALUES('93800000-0000-4000-8000-000000000105','93800000-0000-4000-8000-000000000104',
+            '93800000-0000-4000-8000-000000000002','usability',
+            'Synthetic feedback body for Storage API privacy contract.','4');
+          SQL
+
+          df_developer_jwt="$(make_test_jwt "$df_developer_id")"
+          df_tester_jwt="$(make_test_jwt "$df_tester_id")"
+          df_outsider_jwt="$(make_test_jwt "$df_other_developer_id")"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\nDeveloper-origin attachment fixture' > "$RUNNER_TEMP/feedback-developer.pdf"
+          printf '%b' '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\nTester-origin attachment fixture' > "$RUNNER_TEMP/feedback-tester.pdf"
+
+          upload_feedback_attachment() {
+            local role="$1" jwt="$2" object_path="$3" file="$4" output="$5"
+            local status
+            status="$(curl --silent --show-error --output "$output" --write-out "%{http_code}" \
+              --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              --header "Content-Type: application/pdf" --data-binary @"$file" \
+              "$API_URL/storage/v1/object/developer-feedback-attachments/$object_path")"
+            if [[ "$status" != "200" && "$status" != "201" ]]; then
+              cat "$output"; echo "FAIL: $role developer-feedback attachment upload returned HTTP $status"; exit 1
+            fi
+            echo "PASS: $role uploaded developer-feedback attachment."
+          }
+          upload_feedback_attachment "owning-developer" "$df_developer_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf" "$RUNNER_TEMP/feedback-developer-upload.json"
+          upload_feedback_attachment "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf" "$RUNNER_TEMP/feedback-tester-upload.json"
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<SQL
+          INSERT INTO rebuild_v2.developer_feedback_attachments
+            (id,feedback_id,uploaded_by,storage_path,original_filename,mime_type,size_bytes)
+          VALUES
+            ('$df_developer_attachment_id','$df_feedback_id','$df_developer_id','$df_developer_path',
+             'developer-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/feedback-developer.pdf")),
+            ('$df_tester_attachment_id','$df_feedback_id','$df_tester_id','$df_tester_path',
+             'tester-proof.pdf','application/pdf',$(wc -c < "$RUNNER_TEMP/feedback-tester.pdf"));
+          SQL
+
+          assert_feedback_attachment_read_allowed() {
+            local role="$1" jwt="$2" object_path="$3" expected_file="$4"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-read-$role.bin" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/developer-feedback-attachments/$object_path")"
+            if [[ "$status" != "200" ]]; then
+              echo "FAIL: $role could not read authorized developer-feedback attachment; HTTP $status"; exit 1
+            fi
+            cmp "$expected_file" "$RUNNER_TEMP/feedback-read-$role.bin"
+            echo "PASS: $role read exact authorized developer-feedback attachment bytes."
+          }
+          assert_feedback_attachment_read_denied() {
+            local role="$1" jwt="$2" object_path="$3"
+            local status
+            status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-denied-$role.json" --write-out "%{http_code}" \
+              --header "apikey: $ANON_KEY" --header "Authorization: Bearer $jwt" \
+              "$API_URL/storage/v1/object/authenticated/developer-feedback-attachments/$object_path")"
+            case "$status" in
+              400|401|403|404) echo "PASS: $role denied developer-feedback attachment access (HTTP $status)." ;;
+              *) cat "$RUNNER_TEMP/feedback-denied-$role.json"; echo "FAIL: $role unexpectedly accessed developer-feedback attachment (HTTP $status)"; exit 1 ;;
+            esac
+          }
+
+          assert_feedback_attachment_read_allowed "owning-developer" "$df_developer_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf"
+          assert_feedback_attachment_read_allowed "feedback-tester" "$df_tester_jwt" "$df_developer_path" "$RUNNER_TEMP/feedback-developer.pdf"
+          assert_feedback_attachment_read_allowed "owning-developer" "$df_developer_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf"
+          assert_feedback_attachment_read_allowed "feedback-tester" "$df_tester_jwt" "$df_tester_path" "$RUNNER_TEMP/feedback-tester.pdf"
+          assert_feedback_attachment_read_denied "unrelated-developer" "$df_outsider_jwt" "$df_developer_path"
+          assert_feedback_attachment_read_denied "anonymous" "" "$df_developer_path"
+
+          outsider_upload_status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-outsider-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $df_outsider_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/feedback-developer.pdf" \
+            "$API_URL/storage/v1/object/developer-feedback-attachments/$df_feedback_id/$df_other_developer_id/outsider.pdf")"
+          case "$outsider_upload_status" in
+            400|403|404) echo "PASS: unrelated developer cannot upload to foreign feedback (HTTP $outsider_upload_status)." ;;
+            *) cat "$RUNNER_TEMP/feedback-outsider-upload.json"; echo "FAIL: unrelated developer feedback upload unexpectedly returned HTTP $outsider_upload_status"; exit 1 ;;
+          esac
+
+          mismatched_path_status="$(curl --silent --show-error --output "$RUNNER_TEMP/feedback-mismatch-upload.json" --write-out "%{http_code}" \
+            --request POST --header "apikey: $ANON_KEY" --header "Authorization: Bearer $df_developer_jwt" \
+            --header "Content-Type: application/pdf" --data-binary @"$RUNNER_TEMP/feedback-developer.pdf" \
+            "$API_URL/storage/v1/object/developer-feedback-attachments/$df_feedback_id/$df_tester_id/mismatched-owner.pdf")"
+          case "$mismatched_path_status" in
+            400|403|404) echo "PASS: developer cannot upload using another user's folder segment (HTTP $mismatched_path_status)." ;;
+            *) cat "$RUNNER_TEMP/feedback-mismatch-upload.json"; echo "FAIL: mismatched feedback attachment path unexpectedly returned HTTP $mismatched_path_status"; exit 1 ;;
+          esac
+          echo "PASS: developer-feedback Storage API enforces feedback membership, uploader folder ownership, metadata-backed reads, and outsider denial."
           echo "::endgroup::"
 
       - name: Stop disposable local Supabase stack

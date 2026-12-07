@@ -1,4 +1,5 @@
-project_id = "naqjjykcglxiobkmdllj"
+# Local Supabase project identifier only; this is not a hosted project ref.
+project_id = "testdz-rebuild-v2-local"
 
 [api]
 enabled = true

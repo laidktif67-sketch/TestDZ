@@ -8,6 +8,7 @@ DECLARE
   v_rls_tables integer;
   v_policy_tables integer;
   v_buckets integer;
+  v_legacy_storage_policies integer;
 BEGIN
   SELECT count(*) INTO v_tables
   FROM pg_class c
@@ -118,6 +119,16 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'feedback quality review metadata invariant is missing';
   END IF;
+  SELECT count(*) INTO v_legacy_storage_policies
+  FROM pg_policies
+  WHERE schemaname='storage'
+    AND tablename='objects'
+    AND policyname !~ '_v2$';
+
+  IF v_legacy_storage_policies <> 0 THEN
+    RAISE EXCEPTION 'expected no legacy storage.objects policies, got %', v_legacy_storage_policies;
+  END IF;
+
 END;
 $contract$;
 
