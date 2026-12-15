@@ -1,4 +1,7 @@
-project_id = "naqjjykcglxiobkmdllj"
+# Local Supabase project identifier only; this is not a hosted project ref.
+# The independent production project is intentionally not pinned here.
+# Link the intended hosted project explicitly only after approval; never use TestDZ-Rebuild as production.
+project_id = "testdz-rebuild-v2-local"
 
 [api]
 enabled = true
@@ -53,6 +56,6 @@ verify_jwt = false
 verify_jwt = true
 
 # Secret-protected server-to-server assignment review deadline worker.
-# Scheduling is intentionally not configured by this candidate migration.
+# Scheduling is intentionally not configured for this candidate.
 [functions.assignment-review-deadlines]
 verify_jwt = false
